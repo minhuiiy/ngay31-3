@@ -1,139 +1,72 @@
 const express = require('express');
 const router = express.Router();
-const mongoose = require('mongoose');
 const { CheckLogin } = require('../utils/authHandler');
 const messageSchema = require('../schemas/messages');
 
-// GET "/:userID" - Get all messages between current user and userID
 router.get('/:userID', CheckLogin, async (req, res) => {
     try {
-        const currentUserId = req.user._id;
-        const targetUserId = req.params.userID;
-        
-        const messages = await messageSchema.find({
+        let messages = await messageSchema.find({
             $or: [
-                { from: currentUserId, to: targetUserId },
-                { from: targetUserId, to: currentUserId }
+                { from: req.user._id, to: req.params.userID },
+                { from: req.params.userID, to: req.user._id }
             ]
         }).sort({ createdAt: 1 });
-        
-        res.status(200).send({
-            success: true,
-            data: messages
-        });
+
+        res.status(200).send(messages);
     } catch (error) {
-        res.status(500).send({
-            success: false,
-            message: error.message
-        });
+        res.status(500).send(error.message);
     }
 });
 
-// POST "/" - Send a message
-// Expected format: { "to": "userID", "type": "text/file", "text": "path or text content" } or similar
 router.post('/', CheckLogin, async (req, res) => {
     try {
-        const currentUserId = req.user._id;
-        const { to, type, text, file } = req.body;
-        
-        // Handling file or text type
-        const messageType = type === 'file' ? 'file' : 'text';
-        let messageText = '';
-        if (messageType === 'file') {
-            // If the user uploads a file path directly via text or file property
-            messageText = file || text;
-        } else {
-            messageText = text;
-        }
-        
-        const newMessage = await messageSchema.create({
-            from: currentUserId,
-            to: to,
+        let newMessage = await messageSchema.create({
+            from: req.user._id,
+            to: req.body.to,
             messageContent: {
-                type: messageType,
-                text: messageText
+                type: req.body.type,
+                text: req.body.text
             }
         });
-        
-        res.status(201).send({
-            success: true,
-            data: newMessage
-        });
+
+        res.status(201).send(newMessage);
     } catch (error) {
-        res.status(500).send({
-            success: false,
-            message: error.message
-        });
+        res.status(500).send(error.message);
     }
 });
 
-// GET "/" - Get the last message of each conversation
 router.get('/', CheckLogin, async (req, res) => {
     try {
-        const currentUserId = req.user._id;
+        let userId = req.user._id.toString();
 
-        // Find the last message for each user the current user has messaged or received from
-        const lastMessages = await messageSchema.aggregate([
-            {
-                $match: {
-                    $or: [
-                        { from: currentUserId },
-                        { to: currentUserId }
-                    ]
-                }
-            },
-            {
-                $sort: { createdAt: -1 } // Sort by newest first
-            },
-            {
-                $group: {
-                    _id: {
-                        $cond: [
-                            { $eq: ["$from", currentUserId] },
-                            "$to",
-                            "$from"
-                        ]
+        let allMessages = await messageSchema.find({
+            $or: [{ from: req.user._id }, { to: req.user._id }]
+        }).sort({ createdAt: -1 }).populate('from to');
+
+        let mapTinNhan = new Map();
+
+        for (let msg of allMessages) {
+            let isAmISender = msg.from._id.toString() === userId;
+            let partner = isAmISender ? msg.to : msg.from;
+            let partnerId = partner._id.toString();
+
+            if (!mapTinNhan.has(partnerId)) {
+                mapTinNhan.set(partnerId, {
+                    partner: {
+                        _id: partner._id,
+                        username: partner.username,
+                        avatarUrl: partner.avatarUrl
                     },
-                    lastMessage: { $first: "$$ROOT" }
-                }
-            },
-            {
-                $lookup: {
-                    from: "users",
-                    localField: "_id",
-                    foreignField: "_id",
-                    as: "partnerInfo"
-                }
-            },
-            {
-                $unwind: {
-                    path: "$partnerInfo",
-                    preserveNullAndEmptyArrays: true
-                }
-            },
-            {
-                $project: {
-                    _id: 0,
-                    partnerId: "$_id",
-                    partnerName: "$partnerInfo.username",
-                    partnerAvatar: "$partnerInfo.avatarUrl",
-                    lastMessage: 1
-                }
-            },
-            {
-                $sort: { "lastMessage.createdAt": -1 } // Sort entire list by recency
+                    lastMessage: msg
+                });
             }
-        ]);
+        }
 
-        res.status(200).send({
-            success: true,
-            data: lastMessages
-        });
+        let results = Array.from(mapTinNhan.values());
+
+        res.status(200).send(results);
     } catch (error) {
-        res.status(500).send({
-            success: false,
-            message: error.message
-        });
+        res.status(500).send(error.message);
     }
 });
 
